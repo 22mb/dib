@@ -1,0 +1,134 @@
+name: Release
+
+# `v*` tags are immutable, so tag triggers would strand failed builds; manual
+# dispatch covers retries without an `Info.plist` diff.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - Info.plist
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Check release status
+    # The tap accepts only releases built from main, and a published version can't be reused.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      publish: ${{ steps.v.outputs.publish }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve version and check release
+        id: v
+        run: |
+          version=$(python3 -c 'import plistlib; print(plistlib.load(open("Info.plist", "rb"))["CFBundleShortVersionString"])')
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            publish=false
+            echo "Release v$version already exists; nothing to publish."
+          else
+            publish=true
+            echo "Release v$version not found; will publish."
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build
+    needs: check
+    if: needs.check.outputs.publish == 'true'
+    runs-on: macos-26
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      # Otherwise tar adds `._*` files that break the app's code signature.
+      COPYFILE_DISABLE: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # `ci.yml` runs independently and may not have passed; published releases are immutable.
+      - name: Test
+        run: sh scripts/test.sh
+
+      - name: Build app
+        run: sh scripts/bundle.sh
+
+      - name: Smoke test
+        run: test "$(dist/dib.app/Contents/Resources/dib --version)" = "dib $VERSION"
+
+      # A lone top-level directory would make Homebrew start inside `dib.app`.
+      - name: Archive app with license
+        run: tar -czf dist/dib-macos-arm64.tar.gz -C dist dib.app -C .. LICENSE
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dib-macos-arm64
+          path: dist/dib-macos-arm64.tar.gz
+          if-no-files-found: error
+
+  # `22mb/homebrew-tap` verifies assets against `.github/workflows/release.yml` on `main` and `.sha256`;
+  # renaming this workflow or the asset, or dropping the `.sha256` file, breaks the tap.
+  release:
+    name: Publish release
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write # OIDC token for Sigstore provenance signing
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dib-macos-arm64
+          path: dist
+
+      - name: Generate SHA256 checksum
+        working-directory: dist
+        run: sha256sum dib-macos-arm64.tar.gz > dib-macos-arm64.tar.gz.sha256
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/dib-macos-arm64.tar.gz
+
+      # Immutable releases lock on publish, so uploads must finish in a draft;
+      # `main` can advance during builds, so tags would drift without `$GITHUB_SHA`.
+      - name: Create GitHub Release
+        run: |
+          # Interrupted runs can leave drafts that block retries.
+          gh release delete "v$VERSION" --yes 2>/dev/null || true
+          gh release create "v$VERSION" dist/* --draft --target "$GITHUB_SHA" --generate-notes
+          gh release edit "v$VERSION" --draft=false
