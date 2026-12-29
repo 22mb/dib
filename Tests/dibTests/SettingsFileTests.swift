@@ -24,6 +24,12 @@ struct SettingsFileTests {
         #expect(try settings.file.load() == [browser.id: ["usb"]])
     }
 
+    @Test func savedFileEndsWithANewline() throws {
+        let settings = TemporarySettings()
+        try settings.file.prefer(builtIn, for: terminal.id)
+        #expect(settings.contents?.hasSuffix("}\n") == true)
+    }
+
     @Test func savingKeepsASymbolicLink() throws {
         let dotfiles = TemporarySettings([terminal.id: ["usb"]])
         let settings = TemporarySettings()

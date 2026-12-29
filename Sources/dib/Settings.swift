@@ -21,8 +21,9 @@ struct SettingsFile {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let contents = try encoder.encode(settings) + Data("\n".utf8)
         // An atomic write to a symbolic link would replace the link instead of the file it points to.
-        try encoder.encode(settings).write(to: url.resolvingSymlinksInPath(), options: .atomic)
+        try contents.write(to: url.resolvingSymlinksInPath(), options: .atomic)
     }
 
     func readFailure(_ error: any Error) -> String {
