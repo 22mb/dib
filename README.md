@@ -8,7 +8,7 @@
 
 # dib
 
-A menu bar app that automatically switches the macOS input microphone to match the frontmost app. For example, you can keep your AirPods connected and use the built-in microphone only for voice input in Terminal.
+A menu bar app that automatically switches the macOS input microphone to match the app you are using. For example, you can keep your AirPods connected and use the built-in microphone only for voice input in Terminal.
 
 <p align="center">
   <img src="images/menu.png" width="760" alt="dib menu showing MacBook Pro Microphone assigned to Terminal, AirPods Pro to FaceTime, and a USB mic to Voice Memos">
